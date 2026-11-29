@@ -169,6 +169,30 @@
         let pendingPlatforms = null;
         let selectedUuid = null;
         let userDataObj = null;
+        let scheduleExclude = null;
+        let hydratedUuid = "";
+        let beforeHydrate = null;
+        let obsSelectionSnapshot = null;
+
+        function readPlatforms() {
+            return Array.from(document.querySelectorAll('.plat-chk:checked')).map(c => c.value);
+        }
+
+        function writePlatforms(list) {
+            document.querySelectorAll('.plat-chk').forEach(c => { c.checked = false; });
+            (list || []).forEach(p => {
+                const chk = document.querySelector('.plat-chk[value="' + p + '"]');
+                if (chk) chk.checked = true;
+            });
+        }
+
+        function readObsSelections() {
+            const selected = {};
+            document.querySelectorAll("#obsContainer input[type='radio']:checked").forEach(input => {
+                selected[input.name] = input.value;
+            });
+            return selected;
+        }
 
         function fetchWithTimeout(url, options, timeoutMs) {
             const controller = new AbortController();
@@ -266,6 +290,7 @@
             const fresh = !!(opts && opts.fresh);
             const excludeUuid = opts && opts.excludeUuid ? String(opts.excludeUuid).trim() : "";
             const id = ++slotsReq;
+            obsSelectionSnapshot = opts && opts.keepSelections ? readObsSelections() : null;
             slotsState = "loading";
             sysData = null;
             showSlotsStatus("loading");
@@ -289,6 +314,7 @@
                 }
                 sysData = data;
                 slotsState = "ready";
+                scheduleExclude = excludeUuid;
                 showSlotsStatus("ready");
                 try {
                     updateEditBanner();
@@ -301,13 +327,14 @@
                 if (id !== slotsReq) return;
                 sysData = null;
                 slotsState = "error";
+                scheduleExclude = null;
                 showSlotsStatus("error");
                 paintObservations();
             }).finally(() => clearTimeout(slowTimer));
         }
 
         function retrySystemData() {
-            const opts = { fresh: true };
+            const opts = { fresh: true, keepSelections: true };
             if (selectedUuid) opts.excludeUuid = selectedUuid;
             loadSystemData(opts);
         }
@@ -365,31 +392,64 @@
             }
 
             try {
+                const availability = document.getElementById('demoAvailability');
                 const wasEditing = !!selectedUuid;
                 if (userData && userData.uuid) {
+                    const uuid = String(userData.uuid);
+                    if (hydratedUuid !== uuid) {
+                        if (!hydratedUuid) {
+                            beforeHydrate = { platforms: readPlatforms(), availability: availability.value };
+                        }
+                        availability.value = userData.demoAvailability || "";
+                        if (Array.isArray(userData.platforms)) {
+                            const saved = userData.platforms.filter(p => document.querySelector('.plat-chk[value="' + p + '"]'));
+                            if (saved.length) {
+                                writePlatforms(saved);
+                                checkedPlats = saved;
+                            }
+                        }
+                        hydratedUuid = uuid;
+                    } else {
+                        checkedPlats = readPlatforms();
+                    }
                     selectedUuid = userData.uuid;
                     userDataObj = userData;
-                    document.getElementById('demoAvailability').value = userData.demoAvailability || "";
                     document.getElementById('submitBtn').innerText = "Update Booking";
-                    if (Array.isArray(userData.platforms)) {
-                        document.querySelectorAll('.plat-chk').forEach(c => { c.checked = false; });
-                        userData.platforms.forEach(p => {
-                            const chk = document.querySelector('.plat-chk[value="' + p + '"]');
-                            if (chk) chk.checked = true;
-                        });
-                        const saved = userData.platforms.filter(p => document.querySelector('.plat-chk[value="' + p + '"]'));
-                        if (saved.length) checkedPlats = saved;
-                    }
                     updateEditBanner();
                     pendingPlatforms = checkedPlats;
-                    loadSystemData({ fresh: true, excludeUuid: selectedUuid });
+                    if (scheduleExclude === uuid && slotsState === "ready" && sysData) {
+                        obsSelectionSnapshot = readObsSelections();
+                        paintObservations();
+                    } else {
+                        loadSystemData({
+                            fresh: true,
+                            excludeUuid: uuid,
+                            keepSelections: scheduleExclude === uuid
+                        });
+                    }
                 } else {
+                    if (hydratedUuid && beforeHydrate) {
+                        writePlatforms(beforeHydrate.platforms);
+                        availability.value = beforeHydrate.availability || "";
+                        checkedPlats = beforeHydrate.platforms.slice();
+                    } else if (hydratedUuid) {
+                        availability.value = "";
+                    }
+                    hydratedUuid = "";
+                    beforeHydrate = null;
                     selectedUuid = null;
                     userDataObj = null;
                     document.getElementById('submitBtn').innerText = "Confirm Booking";
                     updateEditBanner();
                     pendingPlatforms = checkedPlats;
-                    if (wasEditing) loadSystemData({ fresh: true });
+                    if (wasEditing || scheduleExclude) {
+                        if (scheduleExclude !== "" || slotsState !== "ready") {
+                            loadSystemData({ fresh: true });
+                        } else {
+                            obsSelectionSnapshot = null;
+                            paintObservations();
+                        }
+                    }
                 }
 
                 goToStep(2);
@@ -555,15 +615,20 @@
             const container = document.getElementById('obsContainer');
             container.innerHTML = '';
             const noObsYet = !!(userDataObj && !userDataObj.obs1 && !userDataObj.obs2);
+            const picked = obsSelectionSnapshot;
             platforms.forEach(p => {
                 let html = `<div><h3 class="text-sm font-bold text-brandPrimary dark:text-white mb-3">${p}</h3><div class="space-y-2">`;
                 let options = sysData.observations.filter(o => o.platform === p);
+                const pickKey = "obs_" + p;
+                const usePicked = !!(picked && Object.prototype.hasOwnProperty.call(picked, pickKey));
+                const pickedValue = usePicked ? String(picked[pickKey]) : "";
                 
                 if (options.length === 0) {
                     html += `<div class="p-4 border border-dashed border-gray-300 dark:border-gray-600 rounded-xl text-gray-400 text-xs text-center">No upcoming classes for ${p}. This observation will be skipped.</div>`;
                 } else {
                     options.forEach(o => {
-                        const isChecked = userDataObj && (String(userDataObj.obs1 || "") === String(o.id) || String(userDataObj.obs2 || "") === String(o.id)) ? "checked" : "";
+                        const savedMatch = userDataObj && (String(userDataObj.obs1 || "") === String(o.id) || String(userDataObj.obs2 || "") === String(o.id));
+                        const isChecked = usePicked ? (pickedValue === String(o.id) ? "checked" : "") : (savedMatch ? "checked" : "");
                         const monthDay = String(o.monthDay || "");
                         const monthParts = monthDay.split(" ");
                         html += `
@@ -582,7 +647,9 @@
                         </label>`;
                     });
                 }
-                const skipCheck = options.length === 0 || (noObsYet && options.length > 0) ? "checked" : "";
+                const skipCheck = usePicked
+                    ? (pickedValue === "skip" ? "checked" : "")
+                    : (options.length === 0 || (noObsYet && options.length > 0) ? "checked" : "");
                 const skipLabel = noObsYet && options.length > 0
                     ? "Skip for now — or pick a class above"
                     : "Skip / Not Available";
